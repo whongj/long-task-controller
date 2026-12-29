@@ -1,5 +1,5 @@
 {
-  "goal": "Verify two synthetic local steps",
+  "goal": "Verify two synthetic local steps and report the pass event emitted by each fixture.",
   "workspace": ".",
   "steps": [
     {
@@ -15,5 +15,23 @@
       "acceptance": "Fixture exits with a synthetic pass event",
       "message": "Verify fixture two"
     }
-  ]
+  ],
+  "goalReview": {
+    "goalSha256": "c273976cb3fd5b2c27a779bbe009818efe0fa3c2906a6f3c04f6e6f86f0a3851",
+    "checks": {
+      "outcome": {
+        "quote": "Verify two synthetic local steps",
+        "finding": "Both fixture steps must run."
+      },
+      "scope": {
+        "quote": "synthetic local steps",
+        "finding": "Only the local fixture will be used."
+      },
+      "acceptance": {
+        "quote": "pass event emitted by each fixture",
+        "finding": "Both fixture outputs contain the expected event."
+      }
+    },
+    "blockers": []
+  }
 }

@@ -14,10 +14,12 @@ export const fixture = {
 
 export const codex = {
   id: 'codex', unattended: false,
-  command: ({ step }) => ['codex', [
+  command: ({ goal, step }) => ['codex', [
     '-a', 'never', 'exec', '--json', '--ephemeral', '--sandbox', 'read-only',
     '--ignore-user-config', '--skip-git-repo-check', '--',
-    `Perform only this authorized local, read-only verification. No external requests or writes. ${step.message}
+    `Perform only this authorized local, read-only verification. No external requests or writes.
+Overall goal (context only): ${goal}
+Current verification: ${step.message}
 Use the status marker LOCAL_VERIFICATION_COMPLETE only after finding direct evidence. Acceptance: ${step.acceptance}`,
   ]],
   observe(event, observed) {
