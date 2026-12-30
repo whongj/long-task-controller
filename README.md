@@ -41,6 +41,16 @@ A fixture result is marked `SYNTHETIC`. To run the actual Loop reducer against s
 
 A plan fixes the goal, workspace, ordered steps, permitted action types and acceptance text. A plan change starts a separate, intentionally reviewed run. A fresh grant requires a finite positive number of seconds and the current receipt sequence. A process that restarts after dispatch cannot silently repeat in-flight work. When an abandoned owner is gone, `review <db> <sequence> reconcile "<evidence>"` records an unknown outcome. Inspect the workspace and confirm the previous execution and its effects before using `resume`; then grant time again if the host supports unattended execution. A platform safety pause can be closed after review. Its restricted action is never automatically retried.
 
+### Goal admission
+
+Write the goal in your own words. A reader examines the intended result, authorized scope or stopping point, and observable acceptance. Record a short finding and exact supporting quote for each in the plan's `goalReview.checks` (`outcome`, `scope`, `acceptance`). One sentence may support several findings. Keep unresolved conflicts in `goalReview.blockers`; use an empty list only when they are resolved. See the [working fixture](test/demo-plan.json) for the machine representation. The user need not write this JSON.
+
+Run `node cli.mjs check-goal --plan plan.json` to display the SHA-256 of the exact UTF-8 goal string and check the embedded review. For free-form text use `node cli.mjs check-goal goal.txt` and then `node cli.mjs check-goal goal.txt review.json`. Put that hash in `goalSha256` after reading the goal. Missing or stale reviews, unsupported quotes and unresolved issues return `BLOCKED` and a nonzero exit status. The reader judges meaning and consistency. The machine validates the evidence binding. A `READY` result leaves all existing action and authorization limits in force.
+
+For goals that depend on existing project evidence, bind the files the review actually used. Set `goalReview.workspace` to the canonical absolute execution root and `goalReview.sources` to a list of objects with a workspace-relative `path` and the SHA-256 of the original file bytes in `sha256`. Self-contained goals need neither field. Text-mode checks use the current working directory, and plan checks use the plan's workspace. An in-workspace symlink may point to another file inside that same root. A change of workspace, changed file, missing source or link to a different root blocks dispatch. When an upstream criterion has legitimately changed, review it again and start a new run so earlier evidence remains attached to its original run.
+
+Initialization, authorization and dispatch enforce admission. To attach a review to a prior ledger with a suitable unchanged goal, use `node cli.mjs admit-goal run.db <latest-receipt-sequence> review.json` while it is ready and has no outstanding grant. Prior receipts, in-flight recovery and the immutable plan are preserved. Resolve any outstanding execution or grant using the existing stop/review commands first. If the objective itself needs correction, preserve the old run and initialize a new one with the corrected plan.
+
 ## Host coverage
 
 | Host | Allowed operation | Evidence |

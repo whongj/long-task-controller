@@ -1,19 +1,181 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
-import { authorize, claim, finish, initialize, openLedger, requestStop, review } from '../controller.mjs';
+import { admitExistingGoal, authorize, checkGoalAdmission, claim, finish, initialize, openLedger, requestStop, review } from '../controller.mjs';
 import { codex, fixture, supervise } from '../host.mjs';
 
+const fixtureGoal = 'Verify the selected synthetic fixtures locally and report the pass event from each fixture.';
+const goalReview = {
+  goalSha256: checkGoalAdmission(fixtureGoal).goalSha256,
+  checks: {
+    outcome: { quote: 'Verify the selected synthetic fixtures', finding: 'Each selected fixture has a result.' },
+    scope: { quote: 'locally', finding: 'Only the local environment is in scope.' },
+    acceptance: { quote: 'pass event from each fixture', finding: 'Each fixture must emit a passing event.' },
+  },
+  blockers: [],
+};
 const plan = (workspace) => ({
-  goal: 'Verify two local fixtures', workspace,
+  goal: fixtureGoal, goalReview, workspace,
   steps: ['first', 'second'].map((id) => ({
     id, action: 'local-verification', acceptance: 'Fixture returns a pass event', message: 'Verify local fixture',
   })),
+});
+
+test('incomplete, stale or disputed goals cannot start; one corrected goal runs once', async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'goal-start-test-'));
+  const ledger = openLedger(join(workspace, 'run.db'));
+  t.after(() => { ledger.close(); rmSync(workspace, { recursive: true, force: true }); });
+  const valid = plan(workspace);
+  for (const [goal, assessment] of [
+    [fixtureGoal, undefined],
+    [fixtureGoal, { status: 'READY' }],
+    [fixtureGoal + ' Also deploy.', goalReview],
+    [fixtureGoal, { ...goalReview, blockers: ['The permitted run environment remains unresolved.'] }],
+    [fixtureGoal, { ...goalReview, checks: { ...goalReview.checks, scope: { quote: 'production', finding: 'Only staging.' } } }],
+    [fixtureGoal, 'READY'],
+    [fixtureGoal, { status: 'READY', goalSha256: goalReview.goalSha256, blockers: [] }],
+  ]) {
+    assert.throws(() => initialize(ledger, { ...valid, goal, goalReview: assessment }, fixture.id), /admission blocked/);
+    assert.equal(ledger.exists(), false);
+    assert.equal(ledger.receipts().length, 0);
+  }
+  // A single natural sentence can genuinely support all three dimensions.
+  const singleSentence = structuredClone(goalReview);
+  for (const evidence of Object.values(singleSentence.checks)) {
+    evidence.quote = fixtureGoal;
+    evidence.finding = 'Only the selected local fixtures are in scope, and each must emit its pass event.';
+  }
+  const once = { ...valid, steps: valid.steps.slice(0, 1), goalReview: singleSentence };
+  initialize(ledger, once, fixture.id);
+  const ticket = claim(ledger, fixture, false);
+  assert.match(codex.command(ticket)[1].at(-1), /Verify the selected synthetic fixtures locally/);
+  const result = await supervise(ticket, fixture, () => false);
+  assert.equal(finish(ledger, ticket, result).status, 'READY_FOR_REVIEW');
+  assert.throws(() => claim(ledger, fixture, false), /cannot dispatch/);
+  assert.equal(ledger.receipts().filter(r => r.type === 'DISPATCH_RESERVED').length, 1);
+});
+
+test('the CLI checks exact text and corrects an inadmissible plan before any ledger or child is created', (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), 'goal-cli-test-'));
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const cli = (...args) => spawnSync(process.execPath, [new URL('../cli.mjs', import.meta.url).pathname, ...args], {
+    encoding: 'utf8', cwd: workspace, timeout: 5000,
+  });
+  writeFileSync(join(workspace, 'goal.txt'), fixtureGoal);
+  const missing = cli('check-goal', 'goal.txt');
+  assert.equal(missing.status, 1);
+  assert.equal(JSON.parse(missing.stdout).goalSha256, goalReview.goalSha256);
+  writeFileSync(join(workspace, 'review.json'), JSON.stringify(goalReview));
+  assert.equal(cli('check-goal', 'goal.txt', 'review.json').status, 0);
+  const valid = plan(workspace);
+  const source = 'The local fixture must emit one pass event.';
+  writeFileSync(join(workspace, 'criteria.txt'), source);
+  const pinned = {
+    ...goalReview, workspace: realpathSync(workspace),
+    sources: [{ path: 'criteria.txt', sha256: createHash('sha256').update(source).digest('hex') }],
+  };
+  valid.goalReview = pinned;
+  writeFileSync(join(workspace, 'review.json'), JSON.stringify(pinned));
+  assert.equal(cli('check-goal', 'goal.txt', 'review.json').status, 0);
+  writeFileSync(join(workspace, 'criteria.txt'), 'The acceptance criterion has changed.');
+  assert.equal(cli('check-goal', 'goal.txt', 'review.json').status, 1);
+  writeFileSync(join(workspace, 'criteria.txt'), source);
+  valid.steps = valid.steps.slice(0, 1);
+  const planFile = join(workspace, 'plan.json');
+  writeFileSync(planFile, JSON.stringify({ ...valid, goal: 'Different goal' }));
+  assert.equal(cli('init', 'run.db', 'plan.json', 'fixture').status, 1);
+  assert.equal(existsSync(join(workspace, 'run.db')), false);
+  writeFileSync(planFile, JSON.stringify(valid));
+  assert.equal(cli('check-goal', '--plan', 'plan.json').status, 0);
+  assert.equal(cli('init', 'run.db', 'plan.json', 'fixture').status, 0);
+  const run = cli('step', 'run.db');
+  assert.equal(run.status, 0);
+  const { state, receipts } = JSON.parse(run.stdout);
+  assert.equal(state.status, 'READY_FOR_REVIEW');
+  assert.equal(receipts.filter(row => row.type === 'DISPATCH_RESERVED').length, 1);
+});
+
+test('legacy plans retain their historical state and need a current review before dispatch', (t) => {
+  const { ledger } = setup(t);
+  const state = ledger.get();
+  const previousHash = state.planSha256;
+  delete state.goalReview;
+  ledger.write(state, 'LEGACY_FIXTURE');
+  assert.throws(() => authorize(ledger, 2, 2, fixture), /admission blocked/);
+  assert.throws(() => claim(ledger, fixture, false), /admission blocked/);
+  assert.throws(() => admitExistingGoal(ledger, 1, goalReview), /latest receipts/);
+  assert.throws(() => admitExistingGoal(ledger, 2, { ...goalReview, goalSha256: 'old' }), /different goal/);
+  const missingSource = { path: 'missing-criterion', sha256: 'a'.repeat(64) };
+  const unresolved = { ...goalReview, workspace: realpathSync(state.plan.workspace), sources: [missingSource] };
+  assert.throws(() => admitExistingGoal(ledger, 2, unresolved), /missing-criterion/);
+  assert.equal(ledger.receipts().length, 2);
+  const updated = admitExistingGoal(ledger, 2, goalReview);
+  assert.equal(updated.planSha256, previousHash);
+  assert.equal(updated.cursor, 0);
+  assert.equal(claim(ledger, fixture, false).step.id, 'first');
+});
+
+test('legacy active and expired grants never dispatch before goal admission and still recover', (t) => {
+  for (const expired of [false, true]) {
+    const { ledger } = setup(t);
+    const granted = authorize(ledger, 1, 60, fixture);
+    delete granted.goalReview;
+    if (expired) granted.deadline = Date.now() - 1;
+    ledger.write(granted, 'LEGACY_FIXTURE');
+    assert.throws(() => admitExistingGoal(ledger, 3, goalReview), /ungranted/);
+    if (expired) {
+      assert.equal(claim(ledger, fixture, true), null);
+      assert.equal(ledger.get().pause.reason, 'DEADLINE');
+    } else {
+      assert.throws(() => claim(ledger, fixture, true), /admission blocked/);
+      requestStop(ledger);
+    }
+    assert.equal(ledger.receipts().filter(row => row.type === 'DISPATCH_RESERVED').length, 0);
+    review(ledger, 4, 'resume', 'No dispatch or outstanding effects.');
+    admitExistingGoal(ledger, 5, goalReview);
+    assert.throws(() => claim(ledger, fixture, true), /authorization/);
+    authorize(ledger, 6, 10, fixture);
+    assert.equal(claim(ledger, fixture, true).step.id, 'first');
+  }
+});
+
+test('bound sources track the actual workspace and file bytes through initialization and dispatch', (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'goal-source-test-')));
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'goal-source-other-')));
+  const ledger = openLedger(join(root, 'run.db'));
+  t.after(() => { ledger.close(); for (const dir of [root, other]) rmSync(dir, { recursive: true, force: true }); });
+  const file = 'criteria.txt';
+  const original = 'Two local fixtures must each pass.';
+  for (const dir of [root, other]) writeFileSync(join(dir, file), original);
+  const sha256 = createHash('sha256').update(original).digest('hex');
+  const assessment = { ...goalReview, workspace: root, sources: [{ path: file, sha256 }] };
+  assert.equal(checkGoalAdmission(fixtureGoal, assessment, root).status, 'READY');
+  assert.equal(checkGoalAdmission(fixtureGoal, assessment, other).status, 'BLOCKED');
+  assert.equal(checkGoalAdmission(fixtureGoal, assessment).status, 'BLOCKED');
+  assert.throws(() => initialize(ledger, { ...plan(other), goalReview: assessment }, fixture.id), /workspace/i);
+  symlinkSync(join(root, file), join(root, 'inside'));
+  symlinkSync(join(other, file), join(root, 'outside'));
+  const linked = (path) => checkGoalAdmission(fixtureGoal, { ...assessment, sources: [{ path, sha256 }] }, root);
+  assert.equal(linked('inside').status, 'READY');
+  for (const ref of ['outside', '../criteria.txt', join(root, file), 'missing']) assert.equal(linked(ref).status, 'BLOCKED');
+  initialize(ledger, { ...plan(root), goalReview: assessment }, fixture.id);
+  writeFileSync(join(root, file), 'Approval scope changed.');
+  assert.throws(() => authorize(ledger, 1, 10, fixture), /criteria.txt/);
+  assert.throws(() => claim(ledger, fixture, false), /criteria.txt/);
+  assert.equal(ledger.receipts().length, 1);
+  writeFileSync(join(root, file), original);
+  authorize(ledger, 1, 10, fixture);
+  unlinkSync(join(root, file));
+  assert.throws(() => claim(ledger, fixture, true), /criteria.txt/);
+  assert.equal(ledger.receipts().length, 2);
+  writeFileSync(join(root, file), original);
+  assert.equal(claim(ledger, fixture, true).step.id, 'first');
 });
 
 function setup(t, adapter = fixture, customize = () => {}) {
