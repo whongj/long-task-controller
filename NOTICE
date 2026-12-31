@@ -1,4 +1,5 @@
 Long Task Controller
 
 Design references are listed in docs/decisions.md. The project uses Node.js built-in
-modules and PowerShell and does not bundle those runtimes or third-party source.
+modules and Python standard libraries. Legacy scripts use PowerShell. No runtime
+or third-party source is bundled.
