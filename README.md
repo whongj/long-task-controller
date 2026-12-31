@@ -7,7 +7,7 @@ A local controller for evidence-based progress, bounded execution and handover t
 
 ## Run the offline walkthrough
 
-Use macOS or Linux and Node.js 22.13 or newer. No package install, network, or credentials are needed. PowerShell 7.4 or newer is needed for the Loop reducer tests.
+Use macOS or Linux and Node.js 22.13 or newer. No package install, network, or credentials are needed. Use Python 3.9 or newer for the standalone Loop state tools. The legacy scripts require PowerShell 7.4 or newer.
 
 From the repository root:
 
@@ -29,7 +29,59 @@ node cli.mjs review "$run_dir/demo.db" 10 close 'Reviewed both synthetic fixture
 node --test
 ```
 
-A fixture result is marked `SYNTHETIC`. To run the actual Loop reducer against synthetic files and see evidence acceptance and negative cases, run `pwsh -NoProfile -File test/loop.test.ps1`. Integrators can use the [Loop schemas](schemas/) and the example in that test. The reducer takes a workspace root with a stage list at `governance/workflow-transitions.json` and, for trusted mode, an evidence index rooted in that workspace. Use distinct paths for input state, output state and the report.
+The supervisor marks fixture results as `SYNTHETIC`. Run the standalone Loop tests
+from the repository root using Python 3.9 or newer.
+
+```sh
+python3 -IBS test/loop_test.py
+python3 -IBS test/migration_test.py -v
+```
+
+The first suite checks evidence, handoffs and stalls. The second exercises the
+migration CLI, including a child process that exits between the state and report
+writes. Both use temporary workspaces and the Python standard library. GitHub
+Actions runs both suites and `node --test` on Linux and macOS. The legacy
+PowerShell regression remains available in `test/loop.test.ps1`.
+
+## Run the Loop reducer
+
+Use the [Loop schemas](schemas/) and the [fixture](test/loop_test.py) to prepare a
+workspace. Set `workspace` to its absolute path. Create
+`governance/workflow-transitions.json` there with the allowed stages, for example
+`{"stages":["Build"]}`. Trusted mode also requires an evidence index rooted in
+that workspace. Set the path variables below to distinct files. Use fresh paths
+for outputs and reports.
+
+```sh
+python3 -IBS loop/controller.py -Root "$workspace" -ControllerPath "$state" \
+  -EventPath "$event" -OutputPath "$next" -ReportPath "$report"
+```
+
+Omit `-EventPath` to validate a state without appending an event. Check the
+exit code first. A failed command can leave an earlier report intact. On
+success, match the controller and event paths, loop ID, event ID and terminal
+status to the request and output. For a new event, also check the last ledger
+entry's ID, iteration and action. A terminal target still requires independent
+review.
+
+## Migrate a 1.1.1 state to 1.2.0
+
+Keep the original state and its initialization snapshot. A loop with progress
+requires the original unstarted snapshot. For an unstarted loop, omit
+`-InitialControllerPath` and its value.
+
+```sh
+python3 -IBS loop/migrate.py -Root "$workspace" -ControllerPath "$legacy" \
+  -InitialControllerPath "$initial" -OutputPath "$converted" -ReportPath "$migration_report"
+```
+
+Before continuing, verify a successful exit, a `PASS` report, and matching file
+paths and SHA-256 digests for the source, snapshot and converted state. If the
+state was saved but the report is missing, inspect the saved state and verify
+its SHA-256 digest. Repeat the same command with
+`--recover-output-sha256 "$verified_digest"`. Recovery checks that the inputs
+reproduce the saved bytes exactly and writes only the missing report. Preserve
+existing files on any conflict. To roll back, return to the untouched original.
 
 ## Operator decisions
 
