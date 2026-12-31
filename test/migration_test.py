@@ -22,8 +22,8 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def criteria_hash(rows):
-    # Independent encoding for the ASCII fixture. Legacy hashes included progress.
+def fixture_hash(rows):
+    # Independent compact encoding for these ASCII fixtures.
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -59,7 +59,7 @@ class MigrationTests(unittest.TestCase):
         self.report = self.root / "report.json"
         state = json.loads((HERE / "base-state.json").read_bytes())
         state["controllerVersion"] = "1.1.1"
-        state["targetCriteriaSha256"] = criteria_hash(state["targetCriteria"])
+        state["targetCriteriaSha256"] = fixture_hash(state["targetCriteria"])
         write(self.initial, state)
 
         # A progressed loop with a failed check, real usage and a pending handoff.
@@ -109,7 +109,7 @@ class MigrationTests(unittest.TestCase):
         expected = json.loads(self.source.read_bytes())
         fixed = [{k: row[k] for k in ("criterionId", "description", "validatorRef")}
                  for row in expected["targetCriteria"]]
-        expected.update(controllerVersion="1.2.0", targetCriteriaSha256=criteria_hash(fixed))
+        expected.update(controllerVersion="1.2.0", targetCriteriaSha256=fixture_hash(fixed))
         self.assertEqual(json.loads(self.output.read_bytes()), expected)
 
     def check_blocked(self, error, **options):
@@ -145,6 +145,58 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(state["targetCriteria"][0]["evidenceRefs"], ["E-first", "E-second"])
         self.assertEqual(state["terminal"]["status"], "TARGET_MET")
         self.assertEqual(state["targetVerification"]["status"], "ADVISORY_UNTRUSTED")
+
+    def trusted_progress(self, *, wrong_order=False):
+        # The legacy binding sorts IDs without regard to case. Keep its order
+        # explicit here rather than using the implementation's sorting helper.
+        records = []
+        for key in ("E-a", "E-B"):
+            file = self.root / (key + ".json")
+            write(file, {"result": key})
+            records.append(dict(evidenceId=key, sha256=sha(file)))
+        refs = ["E-B", "E-a"]
+        stamp = "2026-01-01T00:01:00Z"
+        result = self.root / "result.json"
+        write(result, dict(
+            schemaVersion=1, validatorResultRef="result", validatorRef="local-verifier",
+            validatorVersion="1", validatorSourceRef="fixture", status="PASS",
+            evidenceRefs=refs, loopId="demo-loop", projectId="demo", checkedAt=stamp,
+            inputEvidenceSha256=fixture_hash(records[::-1] if wrong_order else records),
+            provenance=dict(kind="AUTOMATED", actor="fixture", recordedAt=stamp)))
+        index = self.root / "index.json"
+        write(index, dict(
+            schemaVersion=1, indexId="example", loopId="demo-loop", projectId="demo",
+            evidence=[dict(row, sourceRef=row["evidenceId"] + ".json") for row in records],
+            validatorResults=[dict(validatorResultRef="result", sourceRef=result.name,
+                                   sha256=sha(result))]))
+
+        initial = json.loads(self.initial.read_bytes())
+        current = json.loads(self.source.read_bytes())
+        for state in (initial, current):
+            state.update(evidenceVerificationMode="TRUSTED", evidenceIndexRef=index.name,
+                         evidenceIndexSha256=sha(index))
+            state["targetCriteria"].append(dict(state["targetCriteria"][0], criterionId="check-two",
+                                                status="PENDING", evidenceRefs=[]))
+        current["targetCriteriaSha256"] = initial["targetCriteriaSha256"] = fixture_hash(
+            initial["targetCriteria"])
+        current["targetCriteria"][0].update(status="PASS", evidenceRefs=refs,
+                                            validatorResultRef="result")
+        current["progressLedger"][0]["evidenceRefs"] = refs
+        write(self.initial, initial)
+        write(self.source, current)
+
+    def test_trusted_mixed_case_evidence_survives_migration_and_validation(self):
+        self.trusted_progress()
+        self.migrate()
+        self.check_conversion(self.initial)
+        checked = self.root / "checked.json"
+        self.cli(LOOP / "controller.py", "-Root", self.root, "-ControllerPath", self.output,
+                 "-OutputPath", checked)
+        self.assertEqual(checked.read_bytes(), self.output.read_bytes())
+
+    def test_rejects_an_incorrect_evidence_binding(self):
+        self.trusted_progress(wrong_order=True)
+        self.check_blocked("validator result input evidence hash mismatch")
 
     def test_progress_requires_original_snapshot(self):
         self.check_blocked("original initialization snapshot", snapshot=False)

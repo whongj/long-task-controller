@@ -137,7 +137,9 @@ def check_loop_criterion(state, criterion, evidence, validators, check, update=F
     check(all(result[k] == state[k] for k in ("loopId", "projectId")), "validator result loop/project binding mismatch: " + ref)
     approval_time(result["checkedAt"])
     check(result["provenance"]["kind"] in ("AUTOMATED", "HUMAN_REVIEW"), "validator result provenance is invalid: " + ref)
-    items = [dict(evidenceId=k, sha256=evidence[k]) for k in sorted(refs) if k in evidence]
+    # The legacy validator orders evidence the same way as the progress ledger.
+    items = [dict(evidenceId=k, sha256=evidence[k])
+             for k in sorted(refs, key=boundary_sort) if k in evidence]
     check(result["inputEvidenceSha256"] == loop_digest(items), "validator result input evidence hash mismatch: " + ref)
     check(result["status"] == "PASS", label + " validator result is not PASS: " + ref)
     check(result["validatorRef"] == criterion["validatorRef"], label + " validator identity mismatch: " + ref)
